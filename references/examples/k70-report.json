@@ -1,0 +1,20 @@
+{
+  "verdict": "PASS",
+  "mode": "ai_vision",
+  "report": {
+    "avg_score": 88.8,
+    "verdict": "PASS",
+    "n_views": 4,
+    "n_issues": 0,
+    "per_view": [
+      {"view": "BACK", "score": 92, "match": "good"},
+      {"view": "RIGHT", "score": 88, "match": "good"},
+      {"view": "BOTTOM", "score": 85, "match": "good"},
+      {"view": "ISO", "score": 90, "match": "good"}
+    ],
+    "issues": [],
+    "suggestions": []
+  },
+  "diagnoses": [],
+  "auto_fixable": null
+}

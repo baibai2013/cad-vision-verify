@@ -1,0 +1,17 @@
+version: "0.1"
+meta:
+  product: "Test Product"
+  body_ref:
+    L: 100.0
+    W: 50.0
+    T: 10.0
+features:
+  - name: test_hole
+    type: circle
+    face: back
+    dims:
+      d: 10.0
+    constraints:
+      - {type: on_face, value: back, locks: [Z]}
+      - {type: centered, plane: XZ, locks: [X]}
+      - {type: offset, axis: Z, value: side_center, locks: [Z]}
