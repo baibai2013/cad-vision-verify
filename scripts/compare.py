@@ -15,6 +15,108 @@ import os
 import json
 
 
+# ── Mode D: Standard Part AI Vision (no reference image needed) ──
+
+def compare_standard_part_ai_vision(screenshots, contract):
+    """
+    Evaluate 7-view screenshots of a standard part against its YAML spec.
+    No reference images needed — Claude evaluates against spec dimensions.
+    标准件验证：用 Claude Vision + YAML 规格直接评估，无需参考图。
+
+    Args:
+        screenshots: dict {view_name: path}  (from multi_view.capture_multi_view)
+        contract:    auto-generated contract dict (from auto_contract.auto_contract)
+
+    Returns:
+        dict with overall_score, issues (max 3), per_view
+    """
+    import anthropic
+    import base64
+
+    meta = contract.get("meta", {})
+    dims = contract.get("dimensions", {})
+    model_key = meta.get("product", "unknown")
+    part_type = meta.get("part_type", "")
+    d = dims.get("d")
+    D = dims.get("D")
+    B = dims.get("B")
+    ratio = contract.get("aspect_ratio_D_d")
+    appearance = contract.get("appearance_hint", "")
+
+    ratio_str = f"D/d ≈ {ratio:.2f}" if ratio else ""
+
+    prompt = f"""You are a CAD quality inspector for mechanical standard parts.
+
+Part: {model_key}  ({part_type})
+Dimensions: d={d}mm (bore), D={D}mm (outer), B={B}mm (width)  {ratio_str}
+Expected appearance: {appearance}
+
+I am sending you {len(screenshots)} screenshots (different views of the same model).
+Evaluate whether this CAD model correctly represents the standard part.
+
+Output ONLY valid JSON — no markdown, no prose:
+{{
+  "overall_score": <0-100>,
+  "issues": [
+    {{
+      "id": "I1",
+      "type": "dimension|missing_child|proportion|color|geometry",
+      "param": "<specific parameter or component name>",
+      "detail": "<concise symptom, include numbers if possible>",
+      "fix_size": "S|M|L",
+      "fix_action": "<exact actionable fix, e.g. 'bearings.yaml: 608ZZ.D: 19.7→22.0'>"
+    }}
+  ],
+  "per_view": [
+    {{"view": "<name>", "score": <0-100>, "note": "<one line>"}}
+  ]
+}}
+
+Rules:
+- issues list: max 3 items, ordered by severity (worst first)
+- fix_size: S = single value change <5min, M = logic fix <30min, L = structural >30min
+- fix_action: be specific (file, param, old→new value when applicable)
+- If model looks correct, issues = []
+- Focus on quantifiable problems; do not invent issues"""
+
+    # Build content: interleaved image+label
+    content = []
+    for view_name, path in screenshots.items():
+        if not os.path.exists(path):
+            continue
+        with open(path, "rb") as f:
+            b64 = base64.standard_b64encode(f.read()).decode()
+        ext = os.path.splitext(path)[1].lstrip(".").lower()
+        media = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+        content.append({"type": "image", "source": {"type": "base64", "media_type": media, "data": b64}})
+        content.append({"type": "text", "text": f"[{view_name} view]"})
+
+    if not content:
+        return {"overall_score": 0, "issues": [{"id": "I1", "type": "geometry",
+                "param": "screenshots", "detail": "No screenshots available",
+                "fix_size": "S", "fix_action": "Check OCP Viewer is running"}],
+                "per_view": []}
+
+    content.append({"type": "text", "text": prompt})
+
+    client = anthropic.Anthropic()
+    response = client.messages.create(
+        model="claude-sonnet-4-5",
+        max_tokens=1500,
+        messages=[{"role": "user", "content": content}]
+    )
+
+    text = response.content[0].text
+    start, end = text.find("{"), text.rfind("}") + 1
+    if start >= 0 and end > start:
+        result = json.loads(text[start:end])
+        result["issues"] = result.get("issues", [])[:3]
+        return result
+
+    return {"overall_score": 0, "issues": [], "per_view": [],
+            "parse_error": "Failed to parse Vision API response"}
+
+
 # ── Mode A: Claude Vision ──
 
 def compare_ai_vision(ref_path, model_path, view_name, contract):
@@ -220,26 +322,60 @@ def compare_manual(ref_path, model_path, view_name, output_dir):
 
 # ── Report Generation ──
 
-def generate_report(comparisons, contract):
+def generate_report(comparisons, contract, cache_verify_result=None):
     """
     Aggregate multi-view comparison results into a verdict.
     汇总多视角比对结果，生成判定报告。
+
+    Args:
+        comparisons:          list of per-view comparison dicts
+        contract:             contract dict
+        cache_verify_result:  optional dict from verify_cache.py
+                              {L1: "PASS|FAIL", L2: "PASS|FAIL", L3: "PASS|FAIL",
+                               bbox_delta_mm: [...], volume_delta_pct: float}
+                              L2 FAIL → force FAIL (geometry authoritative).
+                              L2 PASS → +10 score bonus (geometry confirmed).
+
+    Returns:
+        dict with verdict, avg_score, issues, per_view
     """
     scores = [c.get("overall_score", 100) for c in comparisons]
     avg_score = sum(scores) / len(scores) if scores else 0
+
+    # ── Merge cache_verify_result ──
+    cache_bonus = 0
+    cache_override_fail = False
+    cache_notes = []
+
+    if cache_verify_result:
+        l2 = cache_verify_result.get("L2", "")
+        l3 = cache_verify_result.get("L3", "")
+        if l2 == "FAIL":
+            # Geometry assertion failed → visual check irrelevant
+            cache_override_fail = True
+            bbox = cache_verify_result.get("bbox_delta_mm", [])
+            cache_notes.append(f"verify_cache L2 FAIL: bbox Δ={bbox}mm — geometry authoritative")
+        elif l2 == "PASS":
+            cache_bonus = 10
+            cache_notes.append("verify_cache L2 PASS: bbox ✓ (+10)")
+            if l3 == "PASS":
+                cache_bonus += 5
+                cache_notes.append("verify_cache L3 PASS: volume ✓ (+5)")
+
+    adjusted_score = min(100, avg_score + cache_bonus)
 
     all_issues = []
     for comp in comparisons:
         for check in comp.get("checks", []):
             if check.get("issue"):
                 all_issues.append({
-                    "view": comp["view"],
+                    "view": comp.get("view"),
                     "feature": check["feature"],
                     "issue": check["issue"],
                 })
         for mf in comp.get("missing_features", []):
             all_issues.append({
-                "view": comp["view"],
+                "view": comp.get("view"),
                 "feature": mf,
                 "issue": "Missing in model",
                 "severity": "HIGH"
@@ -251,12 +387,20 @@ def generate_report(comparisons, contract):
                 "issue": s,
             })
 
+    if cache_override_fail:
+        verdict = "FAIL"
+    else:
+        verdict = "PASS" if adjusted_score >= 80 else "WARN" if adjusted_score >= 60 else "FAIL"
+
     return {
-        "avg_score": round(avg_score, 1),
-        "verdict": "PASS" if avg_score >= 80 else "WARN" if avg_score >= 60 else "FAIL",
+        "avg_score": round(adjusted_score, 1),
+        "raw_score": round(avg_score, 1),
+        "cache_bonus": cache_bonus,
+        "verdict": verdict,
         "n_views": len(comparisons),
         "n_issues": len(all_issues),
         "issues": all_issues,
+        "cache_notes": cache_notes,
         "per_view": [
             {"view": c.get("view"), "score": c.get("overall_score", 0),
              "match": c.get("overall_match", "?")}
