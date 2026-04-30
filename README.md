@@ -1,3 +1,5 @@
+[English](README_EN.md) | 中文
+
 # cad-vision-verify
 
 CAD 模型视觉验证与参数诊断。对比模型截图与参考图，输出偶合度评分 + 根因诊断 + 修复路由。
@@ -112,6 +114,15 @@ build123d-cad (建模) → Layer 1 PASS → cad-vision-verify (视觉验证)
 uv run --with pytest --with pyyaml --with opencv-python --with Pillow pytest tests/ -v
 ```
 
-## License
+## 免责声明 / Disclaimer
 
-MIT
+本工具以辅助开发验证为目的，AI 视觉分析结果仅供参考，建议结合人工判断综合评估。自动截图功能依赖运行环境，不同版本配置下的行为可能存在差异。验收标准在 `contract.yaml` 中由用户自行定义与维护，本工具按现状提供，不对特定场景的验证效果作出保证。
+
+*Provided for development assistance purposes. AI vision results are for reference — please combine with your own judgment. Verification criteria in `contract.yaml` are user-defined; this tool is provided as-is.*
+
+---
+
+## License / 许可
+
+Apache License 2.0 — 商业可用，含专利授权条款。详见 [LICENSE](LICENSE)。
+Apache License 2.0 — Commercial use allowed, with explicit patent grant. See [LICENSE](LICENSE).
